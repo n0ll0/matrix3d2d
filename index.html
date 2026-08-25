@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>CSS 3D to SVG matrix() Converter</title>
+</head>
+<body>
+  <h3>CSS 3D → SVG 2D transform converter</h3>
+
+  <div style="margin-bottom:8px;">
+    <label>
+      <input id="modeToggle" type="checkbox">
+      <strong>Use 3D preview</strong> <span id="modeLabel">(SVG matrix)</span>
+    </label>
+    <span style="opacity:.6;">&nbsp;— unchecked = SVG-compatible 2D <code>matrix()</code></span>
+  </div>
+
+  <div id="projectionNote" role="status" style="margin:8px 0;color:#174a7c;max-width:640px;"></div>
+
+  <div>
+    <label><strong>Rotate X</strong> <span id="rxVal">0</span>°</label><br>
+    <input id="rx" type="range" min="-180" max="180" value="0" step="1">
+  </div>
+
+  <div>
+    <label><strong>Rotate Y</strong> <span id="ryVal">0</span>°</label><br>
+    <input id="ry" type="range" min="-180" max="180" value="0" step="1">
+  </div>
+
+  <div>
+    <label><strong>Rotate Z</strong> <span id="rzVal">0</span>°</label><br>
+    <input id="rz" type="range" min="-180" max="180" value="0" step="1">
+  </div>
+
+  <div class="threeD">
+    <label><strong>Perspective</strong> <span id="persVal">0</span>px (0 = none)</label><br>
+    <input id="pers" type="range" min="0" max="2000" value="0" step="1">
+  </div>
+
+  <div class="threeD">
+    <label><strong>Translate Z</strong> <span id="tzVal">0</span>px</label><br>
+    <input id="tz" type="range" min="-1000" max="1000" value="0" step="1">
+  </div>
+
+  <div>
+    <label><strong>Translate X</strong> <span id="txVal">0</span>px</label><br>
+    <input id="tx" type="range" min="-300" max="300" value="0" step="1">
+  </div>
+
+  <div>
+    <label><strong>Translate Y</strong> <span id="tyVal">0</span>px</label><br>
+    <input id="ty" type="range" min="-150" max="150" value="0" step="1">
+  </div>
+
+  <div>
+    <label><strong>Transform origin</strong></label><br>
+    <input id="originX" type="number" value="50" min="0" max="100" step="1"> % X
+    <input id="originY" type="number" value="50" min="0" max="100" step="1"> % Y
+  </div>
+
+  <hr>
+
+  <div>
+    <strong>Preview</strong>
+    <div id="viewport" style="width:320px;height:200px;border:1px solid #ccc;overflow:hidden;margin-top:8px;">
+      <div id="box" style="width:120px;height:80px;margin:40px auto;background:#88c;display:flex;align-items:center;justify-content:center;color:white;">
+        <div id="label">Box</div>
+      </div>
+    </div>
+  </div>
+
+  <hr>
+
+  <div>
+    <strong>Resulting CSS transform</strong><br>
+    <textarea id="result" rows="3" style="width:100%;"></textarea>
+    <div style="margin-top:6px;">
+      <button id="copyBtn">Copy transform</button>
+      <button id="resetBtn">Reset</button>
+    </div>
+  </div>
+
+  <hr>
+
+  <div>
+    <strong>Output matrix elements <span id="matrixDim">(2×3)</span></strong>
+    <pre id="matrixElements" style="white-space:pre-wrap;"></pre>
+  </div>
+
+  <script>
+    // Elements
+    const modeToggle = document.getElementById('modeToggle');
+    const modeLabel = document.getElementById('modeLabel');
+    const rx = document.getElementById('rx');
+    const ry = document.getElementById('ry');
+    const rz = document.getElementById('rz');
+    const pers = document.getElementById('pers');
+    const tz = document.getElementById('tz');
+    const tx = document.getElementById('tx');
+    const ty = document.getElementById('ty');
+    const originX = document.getElementById('originX');
+    const originY = document.getElementById('originY');
+
+    const rxVal = document.getElementById('rxVal');
+    const ryVal = document.getElementById('ryVal');
+    const rzVal = document.getElementById('rzVal');
+    const persVal = document.getElementById('persVal');
+    const tzVal = document.getElementById('tzVal');
+    const txVal = document.getElementById('txVal');
+    const tyVal = document.getElementById('tyVal');
+    const matrixDim = document.getElementById('matrixDim');
+
+    const box = document.getElementById('box');
+    const viewport = document.getElementById('viewport');
+    const projectionNote = document.getElementById('projectionNote');
+    const result = document.getElementById('result');
+    const matrixElements = document.getElementById('matrixElements');
+    const copyBtn = document.getElementById('copyBtn');
+    const resetBtn = document.getElementById('resetBtn');
+
+    // Format a number with fixed precision, trimming trailing zeros for readability
+    function fmt(n) {
+      const v = Number(n);
+      const s = v.toFixed(6);
+      return (Math.abs(v) < 0.0000005) ? '0' : s.replace(/\.?0+$/, '');
+    }
+
+    // Build the same CSS 3D matrix used by the 3D preview. The transform
+    // origin is baked into the matrix so the copied output is self-contained.
+    function build3DMatrix(rxDeg, ryDeg, rzDeg, translateX, translateY, translateZ, originPxX, originPxY) {
+      let inner = new DOMMatrix();
+
+      if (translateX !== 0 || translateY !== 0 || translateZ !== 0) {
+        inner = inner.translate(translateX, translateY, translateZ);
+      }
+
+      if (rxDeg !== 0 || ryDeg !== 0 || rzDeg !== 0) {
+        if (typeof inner.rotateSelf === 'function') {
+          inner.rotateSelf(rxDeg, ryDeg, rzDeg);
+        } else {
+          if (rxDeg) inner = inner.rotateAxisAngle(1, 0, 0, rxDeg);
+          if (ryDeg) inner = inner.rotateAxisAngle(0, 1, 0, ryDeg);
+          if (rzDeg) inner = inner.rotateAxisAngle(0, 0, 1, rzDeg);
+        }
+      }
+
+      // CSS transform-origin is T(origin) · M · T(-origin).
+      return new DOMMatrix()
+        .translate(originPxX, originPxY, 0)
+        .multiply(inner)
+        .translate(-originPxX, -originPxY, 0);
+    }
+
+    // Update labels and preview
+    function update() {
+      const is3D = modeToggle.checked;
+
+      const rxDeg = Number(rx.value);
+      const ryDeg = Number(ry.value);
+      const rzDeg = Number(rz.value);
+      const perspective = Number(pers.value);
+      const translateZ = Number(tz.value);
+      const translateX = Number(tx.value);
+      const translateY = Number(ty.value);
+      const ox = Number(originX.value);
+      const oy = Number(originY.value);
+
+      rxVal.textContent = rxDeg;
+      ryVal.textContent = ryDeg;
+      rzVal.textContent = rzDeg;
+      persVal.textContent = perspective;
+      tzVal.textContent = translateZ;
+      txVal.textContent = translateX;
+      tyVal.textContent = translateY;
+
+      // Perspective and translateZ are unavailable in SVG matrix() mode.
+      [pers, tz].forEach(el => { el.disabled = !is3D; });
+      document.querySelectorAll('.threeD').forEach(el => {
+        el.style.opacity = is3D ? 1 : 0.45;
+      });
+
+      // Transform-origin in pixels (percentages are relative to the box size).
+      // CSS implements a transform about an origin as T(origin) · M · T(-origin);
+      // we bake that directly into the output matrix and render the box with
+      // its origin at top-left, so the preview always matches the copied string.
+      const originPxX = (ox / 100) * box.offsetWidth;
+      const originPxY = (oy / 100) * box.offsetHeight;
+      box.style.transformOrigin = '0 0';
+
+      // Perspective only applies to the 3D preview. SVG matrix() is affine.
+      viewport.style.perspective = (is3D && perspective > 0) ? perspective + 'px' : '';
+
+      let cssString;
+      if (is3D) {
+        // 3D mode -> matrix3d()
+        const m = build3DMatrix(
+          rxDeg, ryDeg, rzDeg,
+          translateX, translateY, translateZ,
+          originPxX, originPxY
+        );
+        const elems = [
+          m.m11, m.m12, m.m13, m.m14,
+          m.m21, m.m22, m.m23, m.m24,
+          m.m31, m.m32, m.m33, m.m34,
+          m.m41, m.m42, m.m43, m.m44
+        ];
+        cssString = 'matrix3d(' + elems.map(fmt).join(', ') + ')';
+
+        // Show 4x4 elements
+        let out = '';
+        for (let r = 0; r < 4; r++) {
+          out += elems.slice(r*4, r*4+4).map(fmt).join(' ') + '\n';
+        }
+        matrixElements.textContent = out;
+        matrixDim.textContent = '(4×4)';
+        modeLabel.textContent = '(matrix3d)';
+        projectionNote.textContent = perspective > 0
+          ? '3D preview: CSS perspective is active.'
+          : '3D preview: perspective is off, so the SVG matrix() mode can match this projection exactly.';
+        projectionNote.style.color = '#174a7c';
+      } else {
+        // SVG-compatible mode -> matrix(). A flat plane transformed in 3D
+        // without perspective projects exactly to an affine 2D matrix. Take
+        // the X/Y components from the same 3D matrix; do not use a separate
+        // skew approximation, which cannot match the 3D preview.
+        const m3d = build3DMatrix(
+          rxDeg, ryDeg, rzDeg,
+          translateX, translateY, translateZ,
+          originPxX, originPxY
+        );
+        const m = [m3d.m11, m3d.m12, m3d.m21, m3d.m22, m3d.m41, m3d.m42];
+        cssString = 'matrix(' + m.map(fmt).join(', ') + ')';
+
+        // Show the 2x3 matrix (matches the matrix() parameter order)
+        const [a, b, c, d, e, f] = m;
+        matrixElements.textContent =
+          [a, c, e].map(fmt).join(' ') + '\n' +
+          [b, d, f].map(fmt).join(' ');
+        matrixDim.textContent = '(2×3)';
+        modeLabel.textContent = '(SVG matrix)';
+        if (perspective > 0) {
+          projectionNote.textContent = 'No exact SVG matrix() exists for CSS perspective. Set Perspective to 0: SVG matrix() can exactly represent the affine projection of this flat 3D plane.';
+          projectionNote.style.color = '#9b2c2c';
+        } else {
+          projectionNote.textContent = 'Exact SVG-compatible projection: this matrix() is extracted from the same CSS 3D rotation with perspective disabled.';
+          projectionNote.style.color = '#176b3a';
+        }
+      }
+
+      // Apply transform to the box for preview
+      box.style.transform = cssString;
+
+      // Show the CSS transform string in the textarea
+      result.value = cssString;
+    }
+
+    // Copy to clipboard
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(result.value);
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => copyBtn.textContent = 'Copy transform', 1200);
+      } catch (e) {
+        // fallback: select and prompt
+        result.select();
+        document.execCommand('copy');
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => copyBtn.textContent = 'Copy transform', 1200);
+      }
+    });
+
+    // Reset
+    resetBtn.addEventListener('click', () => {
+      modeToggle.checked = false;
+      rx.value = 0; ry.value = 0; rz.value = 0;
+      pers.value = 0; tz.value = 0;
+      tx.value = 0; ty.value = 0;
+      originX.value = 50; originY.value = 50;
+      update();
+    });
+
+    // Wire inputs
+    [rx, ry, rz, pers, tz, tx, ty, originX, originY].forEach(el => {
+      el.addEventListener('input', update);
+    });
+    modeToggle.addEventListener('change', update);
+
+    // Initialize
+    update();
+  </script>
+</body>
+</html>
